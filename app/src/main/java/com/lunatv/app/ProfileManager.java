@@ -235,7 +235,7 @@ class ProfileManager {
     }
 
     boolean isAskProfileOnLaunch() {
-        return prefs.getBoolean(KEY_ASK_ON_LAUNCH, profiles.size() > 1);
+        return prefs.getBoolean(KEY_ASK_ON_LAUNCH, true);
     }
 
     void setAskProfileOnLaunch(boolean ask) {
@@ -243,7 +243,7 @@ class ProfileManager {
     }
 
     boolean shouldShowPickerOnLaunch() {
-        return isAskProfileOnLaunch() && profiles.size() > 1;
+        return isAskProfileOnLaunch();
     }
 
     boolean hasShownOutdatedNotice() {
