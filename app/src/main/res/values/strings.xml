@@ -3,8 +3,14 @@
     <string name="app_name">Luna TV</string>
     <string name="error_message">Unable to connect. Check your internet connection.</string>
     <string name="retry">Retry</string>
+    <string name="loading_luna">Loading Amazon Luna…</string>
     <string name="profile_picker_title">Who\'s playing?</string>
-    <string name="profile_picker_hint">Press Menu or hold OK on a profile to rename or delete</string>
+    <string name="profile_picker_manage_title">Manage profiles</string>
+    <string name="profile_picker_hint">Select an account, or press Menu / hold OK to edit</string>
+    <string name="profile_picker_manage_hint">Select a profile to rename, change color, or delete</string>
     <string name="profile_active">Active</string>
+    <string name="profile_edit_badge">Edit</string>
     <string name="profile_add">+ Add Profile</string>
+    <string name="profile_manage">Manage Profiles</string>
+    <string name="profile_done">Done</string>
 </resources>

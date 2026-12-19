@@ -33,7 +33,7 @@ class ProfileManager {
     private static final String KEY_OUTDATED_NOTICE_SHOWN = "webview_outdated_notice_shown";
 
     private static final String DEFAULT_PROFILE_LABEL = "Default";
-    private static final String[] AVATAR_PALETTE = {
+    static final String[] AVATAR_PALETTE = {
             "#6C3FC5", // Luna purple
             "#00A8E8", // Cyan blue
             "#E63946", // Coral red
@@ -47,7 +47,7 @@ class ProfileManager {
     static final class ProfileEntry {
         final String id;
         String label;
-        final String avatarColor;
+        String avatarColor;
         long lastUsedAt;
 
         ProfileEntry(String id, String label, String avatarColor, long lastUsedAt) {
@@ -193,15 +193,31 @@ class ProfileManager {
 
     @NonNull
     ProfileEntry createProfile(String rawLabel) {
+        return createProfile(rawLabel, null);
+    }
+
+    @NonNull
+    ProfileEntry createProfile(String rawLabel, String chosenColor) {
         String label = (rawLabel == null || rawLabel.trim().isEmpty())
                 ? "Profile " + (profiles.size() + 1)
                 : rawLabel.trim();
         String id = UUID.randomUUID().toString();
-        String color = pickNextColor();
+        String color = (chosenColor != null && !chosenColor.isEmpty())
+                ? chosenColor
+                : pickNextColor();
         ProfileEntry entry = new ProfileEntry(id, label, color, System.currentTimeMillis());
         profiles.add(entry);
         save();
         return entry;
+    }
+
+    boolean updateProfileColor(String id, String hexColor) {
+        if (hexColor == null || hexColor.isEmpty()) return false;
+        ProfileEntry entry = findById(id);
+        if (entry == null) return false;
+        entry.avatarColor = hexColor;
+        save();
+        return true;
     }
 
     boolean renameProfile(String id, String rawLabel) {
@@ -252,6 +268,10 @@ class ProfileManager {
 
     void markOutdatedNoticeShown() {
         prefs.edit().putBoolean(KEY_OUTDATED_NOTICE_SHOWN, true).apply();
+    }
+
+    String suggestNextColor() {
+        return pickNextColor();
     }
 
     private String pickNextColor() {

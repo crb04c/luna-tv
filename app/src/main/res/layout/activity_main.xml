@@ -12,6 +12,35 @@
         android:background="#000000" />
 
     <LinearLayout
+        android:id="@+id/loading_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#E6000000"
+        android:clickable="false"
+        android:focusable="false"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="32dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:indeterminate="true"
+            android:indeterminateTint="#6C3FC5" />
+
+        <TextView
+            android:id="@+id/loading_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/loading_luna"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp" />
+
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/error_overlay"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -50,6 +79,7 @@
         android:visibility="gone">
 
         <TextView
+            android:id="@+id/profile_picker_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/profile_picker_title"
@@ -58,10 +88,11 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/profile_picker_hint"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:layout_marginBottom="32dp"
+            android:layout_marginBottom="28dp"
             android:text="@string/profile_picker_hint"
             android:textColor="#B0B0C8"
             android:textSize="15sp" />
@@ -86,6 +117,24 @@
                 android:orientation="horizontal" />
 
         </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/manage_profiles_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:background="@drawable/profile_button_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="28dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="28dp"
+            android:paddingBottom="10dp"
+            android:text="@string/profile_manage"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
     </LinearLayout>
 
