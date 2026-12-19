@@ -3,4 +3,8 @@
     <string name="app_name">Luna TV</string>
     <string name="error_message">Unable to connect. Check your internet connection.</string>
     <string name="retry">Retry</string>
+    <string name="profile_picker_title">Who\'s playing?</string>
+    <string name="profile_picker_hint">Press Menu or hold OK on a profile to rename or delete</string>
+    <string name="profile_active">Active</string>
+    <string name="profile_add">+ Add Profile</string>
 </resources>

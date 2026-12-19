@@ -2,14 +2,20 @@ package com.lunatv.app;
 
 import android.annotation.SuppressLint;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
@@ -19,15 +25,22 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.webkit.Profile;
+import androidx.webkit.ProfileStore;
 import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import java.util.Collections;
+import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -76,13 +89,20 @@ public class MainActivity extends AppCompatActivity {
                     + "Element.prototype.webkitRequestFullscreen=function(){};";
 
     private WebView webView;
+    private String loadedProfileId;
+    private CookieManager activeCookieManager;
     private FrameLayout rootLayout;
+    private FrameLayout webViewContainer;
     private LinearLayout errorOverlay;
+    private LinearLayout profilePickerOverlay;
+    private LinearLayout profileCardsContainer;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private SharedPreferences prefs;
+    private ProfileManager profileManager;
     private UpdateChecker updateChecker;
     private AlertDialog activeDialog;
+    private boolean multiProfileSupported;
     // Set when the display mode changes: the old history was rendered under a
     // different UA, so drop it once the reloaded page finishes.
     private boolean clearHistoryOnLoad;
@@ -94,31 +114,111 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        profileManager = new ProfileManager(this);
+        multiProfileSupported = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+
         rootLayout = findViewById(R.id.root);
+        webViewContainer = findViewById(R.id.webview_container);
         errorOverlay = findViewById(R.id.error_overlay);
-        webView = findViewById(R.id.webview);
+        profilePickerOverlay = findViewById(R.id.profile_picker_overlay);
+        profileCardsContainer = findViewById(R.id.profile_cards_container);
 
         findViewById(R.id.retry_button).setOnClickListener(v -> {
             errorOverlay.setVisibility(View.GONE);
-            webView.setVisibility(View.VISIBLE);
-            webView.reload();
+            if (webView != null) {
+                webView.setVisibility(View.VISIBLE);
+                webView.reload();
+            } else {
+                loadProfile(profileManager.getActiveProfile());
+            }
         });
 
         setupImmersiveMode();
-        setupWebView();
-        setupCookies();
 
         updateChecker = new UpdateChecker(this, prefs);
         updateChecker.checkDaily();
 
+        if (!multiProfileSupported && !profileManager.hasShownOutdatedNotice()) {
+            showWebViewOutdatedNotice();
+        }
+
+        if (multiProfileSupported && profileManager.shouldShowPickerOnLaunch()) {
+            showProfilePicker();
+        } else {
+            loadProfile(profileManager.getActiveProfile());
+        }
+    }
+
+    // ── Profile & WebView Lifecycle ────────────────────────────────────
+
+    private void loadProfile(ProfileManager.ProfileEntry profile) {
+        hideProfilePicker();
+        errorOverlay.setVisibility(View.GONE);
+        hideCustomView();
+
+        String targetId = multiProfileSupported ? profile.id : Profile.DEFAULT_PROFILE_NAME;
+        profileManager.setActiveProfile(targetId);
+
+        // Reuse is intentionally avoided when switching profiles to prevent
+        // session/cookie bleed across Amazon accounts.
+        destroyCurrentWebView();
+
+        WebView newWebView = new WebView(this);
+        newWebView.setBackgroundColor(Color.BLACK);
+        newWebView.setFocusable(true);
+        newWebView.setFocusableInTouchMode(true);
+        newWebView.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+
+        CookieManager cookieManager = null;
+        if (multiProfileSupported) {
+            ProfileStore store = ProfileStore.getInstance();
+            Profile webProfile = store.getOrCreateProfile(targetId);
+            WebViewCompat.setProfile(newWebView, targetId);
+            cookieManager = webProfile.getCookieManager();
+        } else {
+            cookieManager = CookieManager.getInstance();
+        }
+
+        webView = newWebView;
+        loadedProfileId = targetId;
+        activeCookieManager = cookieManager;
+
+        setupWebView(webView);
+        setupCookies(webView, activeCookieManager);
+
+        webViewContainer.addView(webView);
+        webView.requestFocus();
         webView.loadUrl(LUNA_URL);
     }
 
-    // ── WebView Setup ──────────────────────────────────────────────────
+    private void destroyCurrentWebView() {
+        if (webView == null) return;
+        WebView old = webView;
+        CookieManager oldCookies = activeCookieManager;
+        webView = null;
+        loadedProfileId = null;
+        activeCookieManager = null;
+
+        try {
+            old.stopLoading();
+            old.onPause();
+            if (oldCookies != null) {
+                oldCookies.flush();
+            }
+            ViewGroup parent = (ViewGroup) old.getParent();
+            if (parent != null) {
+                parent.removeView(old);
+            }
+            old.destroy();
+        } catch (Exception ignored) {
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void setupWebView() {
-        WebSettings settings = webView.getSettings();
+    private void setupWebView(WebView view) {
+        WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
@@ -127,7 +227,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setOffscreenPreRaster(true);
 
-        applyDisplayMode();
+        applyDisplayMode(view);
 
         // Remove X-Requested-With header (WebView detection vector)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -140,10 +240,9 @@ public class MainActivity extends AppCompatActivity {
             WebSettingsCompat.setSafeBrowsingEnabled(settings, false);
         }
 
-        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
-        webView.setWebViewClient(new LunaWebViewClient());
-        webView.setWebChromeClient(new LunaWebChromeClient());
-        webView.requestFocus();
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        view.setWebViewClient(new LunaWebViewClient());
+        view.setWebChromeClient(new LunaWebChromeClient());
     }
 
     private int getUaMode() {
@@ -156,34 +255,253 @@ public class MainActivity extends AppCompatActivity {
     // lets the page's own viewport meta tag govern. Panels narrower than
     // 1920px (720p) skip the scale override — squeezing 1920 CSS px into
     // 1280 physical px would render everything at 2/3 size.
-    private void applyDisplayMode() {
+    private void applyDisplayMode(WebView view) {
+        if (view == null) return;
         int mode = getUaMode();
-        WebSettings settings = webView.getSettings();
+        WebSettings settings = view.getSettings();
         settings.setUserAgentString(UA_STRINGS[mode]);
         settings.setUseWideViewPort(true);
         int screenWidthPx = getResources().getDisplayMetrics().widthPixels;
         if (mode == MODE_MOBILE || screenWidthPx < DESKTOP_VIEWPORT_WIDTH) {
             settings.setLoadWithOverviewMode(true);
-            webView.setInitialScale(0);
+            view.setInitialScale(0);
         } else {
             settings.setLoadWithOverviewMode(false);
-            webView.setInitialScale(
+            view.setInitialScale(
                     Math.round(100f * screenWidthPx / DESKTOP_VIEWPORT_WIDTH));
         }
     }
 
-    @SuppressWarnings("deprecation")
-    private void setupCookies() {
-        CookieManager cm = CookieManager.getInstance();
+    private void setupCookies(WebView view, CookieManager cm) {
+        if (cm == null) return;
         cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(webView, true);
+        cm.setAcceptThirdPartyCookies(view, true);
+    }
+
+    // ── Profile Picker UI ──────────────────────────────────────────────
+
+    private boolean isProfilePickerVisible() {
+        return profilePickerOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    private void showProfilePicker() {
+        if (!multiProfileSupported) {
+            showWebViewOutdatedDialog();
+            return;
+        }
+        renderProfileCards();
+        profilePickerOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void hideProfilePicker() {
+        profilePickerOverlay.setVisibility(View.GONE);
+    }
+
+    private void renderProfileCards() {
+        profileCardsContainer.removeAllViews();
+        LayoutInflater inflater = LayoutInflater.from(this);
+        List<ProfileManager.ProfileEntry> profiles = profileManager.getProfiles();
+        String activeId = profileManager.getActiveProfile().id;
+        View viewToFocus = null;
+
+        for (ProfileManager.ProfileEntry entry : profiles) {
+            View card = inflater.inflate(R.layout.item_profile_card, profileCardsContainer, false);
+            TextView avatar = card.findViewById(R.id.profile_avatar);
+            TextView label = card.findViewById(R.id.profile_label);
+            TextView badge = card.findViewById(R.id.profile_active_badge);
+
+            avatar.setText(entry.initial());
+            try {
+                avatar.setBackgroundTintList(
+                        ColorStateList.valueOf(Color.parseColor(entry.avatarColor)));
+            } catch (IllegalArgumentException ignored) {
+                avatar.setBackgroundTintList(
+                        ColorStateList.valueOf(Color.parseColor("#6C3FC5")));
+            }
+            label.setText(entry.label);
+
+            boolean isActive = entry.id.equals(activeId);
+            card.setSelected(isActive);
+            badge.setVisibility(isActive ? View.VISIBLE : View.INVISIBLE);
+
+            card.setOnFocusChangeListener((v, hasFocus) -> animateCardFocus(v, hasFocus));
+            card.setOnClickListener(v -> {
+                if (entry.id.equals(loadedProfileId) && webView != null) {
+                    hideProfilePicker();
+                    refocusWebView();
+                } else {
+                    loadProfile(entry);
+                }
+            });
+            card.setOnLongClickListener(v -> {
+                showProfileOptionsDialog(entry);
+                return true;
+            });
+            card.setOnKeyListener((v, keyCode, event) -> {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                        && keyCode == KeyEvent.KEYCODE_MENU) {
+                    showProfileOptionsDialog(entry);
+                    return true;
+                }
+                return false;
+            });
+
+            profileCardsContainer.addView(card);
+            if (isActive || viewToFocus == null) {
+                viewToFocus = card;
+            }
+        }
+
+        // Trailing "+ Add Profile" card
+        View addCard = inflater.inflate(R.layout.item_profile_card, profileCardsContainer, false);
+        TextView addAvatar = addCard.findViewById(R.id.profile_avatar);
+        TextView addLabel = addCard.findViewById(R.id.profile_label);
+        TextView addBadge = addCard.findViewById(R.id.profile_active_badge);
+
+        addAvatar.setText("+");
+        addAvatar.setBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#2E2E4A")));
+        addLabel.setText(R.string.profile_add);
+        addBadge.setVisibility(View.INVISIBLE);
+
+        addCard.setOnFocusChangeListener((v, hasFocus) -> animateCardFocus(v, hasFocus));
+        addCard.setOnClickListener(v -> showAddProfileDialog());
+        profileCardsContainer.addView(addCard);
+
+        final View focusTarget = viewToFocus != null ? viewToFocus : addCard;
+        focusTarget.post(focusTarget::requestFocus);
+    }
+
+    private void animateCardFocus(View view, boolean hasFocus) {
+        float scale = hasFocus ? 1.08f : 1.0f;
+        view.animate()
+                .scaleX(scale)
+                .scaleY(scale)
+                .setDuration(120)
+                .start();
+    }
+
+    private void showAddProfileDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        EditText input = createProfileNameInput("");
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Add Amazon account")
+                .setMessage("Enter a name for this Amazon account profile:")
+                .setView(input)
+                .setPositiveButton("Create", (dialog, which) -> {
+                    ProfileManager.ProfileEntry created =
+                            profileManager.createProfile(input.getText().toString());
+                    loadProfile(created);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showProfileOptionsDialog(ProfileManager.ProfileEntry entry) {
+        if (isFinishing() || isDestroyed()) return;
+        String[] options = entry.isDefault()
+                ? new String[]{"Rename"}
+                : new String[]{"Rename", "Delete"};
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle(entry.label)
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        showRenameProfileDialog(entry);
+                    } else {
+                        showDeleteProfileDialog(entry);
+                    }
+                })
+                .show();
+    }
+
+    private void showRenameProfileDialog(ProfileManager.ProfileEntry entry) {
+        if (isFinishing() || isDestroyed()) return;
+        EditText input = createProfileNameInput(entry.label);
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Rename profile")
+                .setView(input)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    if (profileManager.renameProfile(entry.id, input.getText().toString())) {
+                        renderProfileCards();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showDeleteProfileDialog(ProfileManager.ProfileEntry entry) {
+        if (isFinishing() || isDestroyed() || entry.isDefault()) return;
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Delete \"" + entry.label + "\"?")
+                .setMessage("This will sign out and clear all cookies and saved data for this profile.")
+                .setPositiveButton("Delete", (dialog, which) -> deleteProfile(entry))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void deleteProfile(ProfileManager.ProfileEntry entry) {
+        if (entry.isDefault()) return;
+
+        // ProfileStore.deleteProfile requires no live WebView bound to that profile.
+        boolean deletedLoadedProfile = entry.id.equals(loadedProfileId);
+        if (deletedLoadedProfile) {
+            destroyCurrentWebView();
+        }
+
+        if (multiProfileSupported) {
+            try {
+                ProfileStore.getInstance().deleteProfile(entry.id);
+            } catch (Exception e) {
+                Toast.makeText(this, "Could not clear WebView data: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+
+        profileManager.deleteProfile(entry.id);
+        renderProfileCards();
+    }
+
+    private EditText createProfileNameInput(String prefill) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setHint("e.g., Chris, Lauren");
+        input.setText(prefill);
+        if (prefill != null && !prefill.isEmpty()) {
+            input.setSelection(prefill.length());
+        }
+        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        input.setPadding(pad, pad / 2, pad, pad / 2);
+        return input;
+    }
+
+    private void showWebViewOutdatedNotice() {
+        profileManager.markOutdatedNoticeShown();
+        showWebViewOutdatedDialog();
+    }
+
+    private void showWebViewOutdatedDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Update Android System WebView")
+                .setMessage("Your device's Android System WebView does not support multiple "
+                        + "profiles yet. Update \"Android System WebView\" from the Google Play "
+                        + "Store to enable household account switching.\n\n"
+                        + "Continuing with the default profile for now.")
+                .setPositiveButton("OK", null)
+                .setOnDismissListener(dialog -> refocusWebView())
+                .show();
     }
 
     // ── Settings ───────────────────────────────────────────────────────
 
     private void showSettingsDialog() {
         if (isFinishing() || isDestroyed()) return;
+        ProfileManager.ProfileEntry active = profileManager.getActiveProfile();
+        String askLabel = profileManager.isAskProfileOnLaunch() ? "On" : "Off";
         String[] items = {
+                "Switch profile (" + active.label + ")",
+                "Ask for profile on launch: " + askLabel,
                 "Display mode: " + UA_MODE_NAMES[getUaMode()],
                 "Check for updates",
         };
@@ -191,12 +509,25 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Luna TV " + BuildConfig.VERSION_NAME)
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) {
+                        showProfilePicker();
+                    } else if (which == 1) {
+                        boolean next = !profileManager.isAskProfileOnLaunch();
+                        profileManager.setAskProfileOnLaunch(next);
+                        Toast.makeText(this,
+                                "Ask for profile on launch: " + (next ? "On" : "Off"),
+                                Toast.LENGTH_SHORT).show();
+                        refocusWebView();
+                    } else if (which == 2) {
                         showDisplayModeDialog();
                     } else {
                         updateChecker.checkNow();
                     }
                 })
-                .setOnDismissListener(dialog -> refocusWebView())
+                .setOnDismissListener(dialog -> {
+                    if (!isProfilePickerVisible()) {
+                        refocusWebView();
+                    }
+                })
                 .show();
     }
 
@@ -209,9 +540,11 @@ public class MainActivity extends AppCompatActivity {
                     dialog.dismiss();
                     if (which != current) {
                         prefs.edit().putInt(PREF_UA_MODE, which).apply();
-                        applyDisplayMode();
-                        clearHistoryOnLoad = true;
-                        webView.loadUrl(LUNA_URL);
+                        if (webView != null) {
+                            applyDisplayMode(webView);
+                            clearHistoryOnLoad = true;
+                            webView.loadUrl(LUNA_URL);
+                        }
                     }
                 })
                 .setOnDismissListener(dialog -> refocusWebView())
@@ -219,7 +552,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refocusWebView() {
-        if (!isFinishing() && !isDestroyed()) {
+        if (!isFinishing() && !isDestroyed() && webView != null && !isProfilePickerVisible()) {
             webView.requestFocus();
         }
     }
@@ -256,13 +589,13 @@ public class MainActivity extends AppCompatActivity {
 
     // ── Keys: Back (Xbox B) and Menu ───────────────────────────────────
     //
-    // Short Back press: exit fullscreen → go back → exit app.
-    // Long Back press (outside fullscreen video): settings dialog.
-    // Menu key (TV remote): settings dialog.
+    // Short Back press: dismiss picker → exit fullscreen → go back → exit app.
+    // Long Back press (outside fullscreen video / picker): settings dialog.
+    // Menu key (TV remote): card options in picker, settings dialog otherwise.
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_MENU && customView == null) {
+        if (keyCode == KeyEvent.KEYCODE_MENU && customView == null && !isProfilePickerVisible()) {
             showSettingsDialog();
             return true;
         }
@@ -275,7 +608,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     public boolean onKeyLongPress(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK && customView == null) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && customView == null && !isProfilePickerVisible()) {
             showSettingsDialog();
             return true;
         }
@@ -286,11 +619,20 @@ public class MainActivity extends AppCompatActivity {
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK
                 && event.isTracking() && !event.isCanceled()) {
+            if (isProfilePickerVisible()) {
+                if (webView != null) {
+                    hideProfilePicker();
+                    refocusWebView();
+                } else {
+                    finish();
+                }
+                return true;
+            }
             if (customView != null) {
                 hideCustomView();
                 return true;
             }
-            if (webView.canGoBack()) {
+            if (webView != null && webView.canGoBack()) {
                 webView.goBack();
                 return true;
             }
@@ -306,7 +648,9 @@ public class MainActivity extends AppCompatActivity {
         if (customView == null) return;
         rootLayout.removeView(customView);
         customView = null;
-        webView.setVisibility(View.VISIBLE);
+        if (webView != null) {
+            webView.setVisibility(View.VISIBLE);
+        }
         if (customViewCallback != null) {
             customViewCallback.onCustomViewHidden();
             customViewCallback = null;
@@ -319,15 +663,21 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        webView.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
         setupImmersiveMode();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        webView.onPause();
-        CookieManager.getInstance().flush();
+        if (webView != null) {
+            webView.onPause();
+        }
+        if (activeCookieManager != null) {
+            activeCookieManager.flush();
+        }
     }
 
     @Override
@@ -335,7 +685,7 @@ public class MainActivity extends AppCompatActivity {
         if (activeDialog != null && activeDialog.isShowing()) {
             activeDialog.dismiss();
         }
-        webView.destroy();
+        destroyCurrentWebView();
         super.onDestroy();
     }
 
@@ -350,20 +700,22 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            if (view != webView) return;
             if (clearHistoryOnLoad) {
                 clearHistoryOnLoad = false;
                 view.clearHistory();
             }
             errorOverlay.setVisibility(View.GONE);
-            webView.setVisibility(View.VISIBLE);
+            view.setVisibility(View.VISIBLE);
             view.evaluateJavascript(FULLSCREEN_SPOOF_JS, null);
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request,
                                     WebResourceError error) {
+            if (view != webView) return;
             if (request.isForMainFrame()) {
-                webView.setVisibility(View.GONE);
+                view.setVisibility(View.GONE);
                 errorOverlay.setVisibility(View.VISIBLE);
             }
         }
@@ -392,7 +744,9 @@ public class MainActivity extends AppCompatActivity {
             }
             customView = view;
             customViewCallback = callback;
-            webView.setVisibility(View.GONE);
+            if (webView != null) {
+                webView.setVisibility(View.GONE);
+            }
             rootLayout.addView(customView, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));

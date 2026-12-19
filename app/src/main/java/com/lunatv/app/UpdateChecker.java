@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 class UpdateChecker {
 
     private static final String LATEST_RELEASE_API =
-            "https://api.github.com/repos/SpacemanSpiff7/luna-tv/releases/latest";
+            "https://api.github.com/repos/crb04c/luna-tv/releases/latest";
     private static final String PREF_LAST_CHECK = "last_update_check";
     private static final long CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000;
     private static final int TIMEOUT_MS = 15000;
