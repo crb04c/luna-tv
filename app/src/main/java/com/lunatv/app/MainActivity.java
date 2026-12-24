@@ -52,6 +52,20 @@ public class MainActivity extends AppCompatActivity {
 
     static final String PREFS_NAME = "luna_tv";
     private static final String PREF_UA_MODE = "ua_mode";
+    private static final String PREF_SWAP_FACE_BUTTONS = "swap_face_buttons";
+    private static final String PREF_ZOOM_MODE = "zoom_mode";
+
+    // Zoom presets for Android TV panels where density scaling can make the
+    // desktop Luna layout look oversized.
+    private static final String[] ZOOM_MODE_NAMES = {
+            "Auto (Fit 1920px)",
+            "50% (Compact)",
+            "67%",
+            "75%",
+            "85%",
+            "100% (Native)",
+    };
+    private static final int[] ZOOM_SCALES = {0, 50, 67, 75, 85, 100};
 
     // Display modes: different sites serve different layouts per user-agent.
     // Desktop Chrome is the default; TV UAs get Luna's living-room layouts,
@@ -91,6 +105,45 @@ public class MainActivity extends AppCompatActivity {
                     + "Document.prototype.webkitExitFullscreen=function(){};"
                     + "Element.prototype.requestFullscreen=function(){return Promise.resolve();};"
                     + "Element.prototype.webkitRequestFullscreen=function(){};";
+
+    // Forces a 1920px CSS layout viewport in desktop/TV modes so high-density
+    // TV boxes (like Nvidia Shield reporting 960dp @ 2x) don't render zoomed in.
+    private static final String VIEWPORT_1920_JS =
+            "(function(){"
+                    + "var m=document.querySelector('meta[name=\"viewport\"]');"
+                    + "if(!m){m=document.createElement('meta');m.name='viewport';"
+                    + "document.head&&document.head.appendChild(m);}"
+                    + "if(m){m.setAttribute('content',"
+                    + "'width=1920,initial-scale=1.0,maximum-scale=1.0,user-scalable=no');}"
+                    + "})();";
+
+    // Wraps navigator.getGamepads() so face buttons can be swapped cleanly
+    // (0<->1 for Cross/Circle or A/B, 2<->3 for Square/Triangle or X/Y) when
+    // Android TV WebView scrambles Sony DualShock/DualSense mappings.
+    private static String buildGamepadRemapJs(boolean swap) {
+        return "(function(){"
+                + "window.__lunaSwapFaceButtons=" + (swap ? "true" : "false") + ";"
+                + "if(window.__lunaGamepadPatched||!navigator.getGamepads)return;"
+                + "window.__lunaGamepadPatched=true;"
+                + "var orig=navigator.getGamepads.bind(navigator);"
+                + "function cloneButton(b){"
+                + "return {pressed:b.pressed,touched:b.touched,value:b.value};}"
+                + "function wrapPad(gp){"
+                + "if(!gp||!window.__lunaSwapFaceButtons||!gp.buttons||gp.buttons.length<4)return gp;"
+                + "var btns=gp.buttons.map(cloneButton);"
+                + "var t0=btns[0];btns[0]=btns[1];btns[1]=t0;"
+                + "var t2=btns[2];btns[2]=btns[3];btns[3]=t2;"
+                + "return {"
+                + "axes:gp.axes,buttons:btns,connected:gp.connected,id:gp.id,"
+                + "index:gp.index,mapping:gp.mapping,timestamp:gp.timestamp,"
+                + "hapticActuators:gp.hapticActuators,vibrationActuator:gp.vibrationActuator,"
+                + "hand:gp.hand,pose:gp.pose};}"
+                + "navigator.getGamepads=function(){"
+                + "var list=orig();if(!window.__lunaSwapFaceButtons)return list;"
+                + "var out=[];for(var i=0;i<list.length;i++){out.push(wrapPad(list[i]));}"
+                + "return out;};"
+                + "})();";
+    }
 
     private WebView webView;
     private String loadedProfileId;
@@ -283,6 +336,14 @@ public class MainActivity extends AppCompatActivity {
             WebSettingsCompat.setSafeBrowsingEnabled(settings, false);
         }
 
+        // Install gamepad face-button remap before page JS runs (all frames).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                    view,
+                    buildGamepadRemapJs(isSwapFaceButtons()),
+                    Collections.singleton("*"));
+        }
+
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         view.setWebViewClient(new LunaWebViewClient());
         view.setWebChromeClient(new LunaWebChromeClient());
@@ -293,25 +354,35 @@ public class MainActivity extends AppCompatActivity {
         return (mode >= 0 && mode < UA_STRINGS.length) ? mode : 0;
     }
 
-    // Apply the saved user-agent and matching viewport. Desktop/TV modes force
-    // a 1920px CSS layout viewport regardless of screen density; mobile mode
-    // lets the page's own viewport meta tag govern. Panels narrower than
-    // 1920px (720p) skip the scale override — squeezing 1920 CSS px into
-    // 1280 physical px would render everything at 2/3 size.
+    private int getZoomMode() {
+        int mode = prefs.getInt(PREF_ZOOM_MODE, 0);
+        return (mode >= 0 && mode < ZOOM_SCALES.length) ? mode : 0;
+    }
+
+    private boolean isSwapFaceButtons() {
+        return prefs.getBoolean(PREF_SWAP_FACE_BUTTONS, false);
+    }
+
+    // Apply the saved user-agent and matching viewport/zoom. Desktop/TV modes
+    // enable wide viewport + overview mode and inject a 1920px viewport meta
+    // tag so high-density TV boxes (e.g., Shield reporting 960dp @ 2x) don't
+    // render overscaled. Explicit zoom presets let the user fine-tune scale.
     private void applyDisplayMode(WebView view) {
         if (view == null) return;
         int mode = getUaMode();
+        int zoomMode = getZoomMode();
         WebSettings settings = view.getSettings();
         settings.setUserAgentString(UA_STRINGS[mode]);
         settings.setUseWideViewPort(true);
-        int screenWidthPx = getResources().getDisplayMetrics().widthPixels;
-        if (mode == MODE_MOBILE || screenWidthPx < DESKTOP_VIEWPORT_WIDTH) {
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+
+        if (zoomMode > 0) {
+            settings.setLoadWithOverviewMode(false);
+            view.setInitialScale(ZOOM_SCALES[zoomMode]);
+        } else {
             settings.setLoadWithOverviewMode(true);
             view.setInitialScale(0);
-        } else {
-            settings.setLoadWithOverviewMode(false);
-            view.setInitialScale(
-                    Math.round(100f * screenWidthPx / DESKTOP_VIEWPORT_WIDTH));
         }
     }
 
@@ -684,10 +755,13 @@ public class MainActivity extends AppCompatActivity {
         if (isFinishing() || isDestroyed()) return;
         ProfileManager.ProfileEntry active = profileManager.getActiveProfile();
         String askLabel = profileManager.isAskProfileOnLaunch() ? "On" : "Off";
+        String swapLabel = isSwapFaceButtons() ? "Swapped (✕↔○, □↔△)" : "Standard";
         String[] items = {
                 "Switch profile (" + active.label + ")",
                 "Ask for profile on launch: " + askLabel,
                 "Display mode: " + UA_MODE_NAMES[getUaMode()],
+                "Zoom / scale: " + ZOOM_MODE_NAMES[getZoomMode()],
+                "Controller buttons: " + swapLabel,
                 "Check for updates",
         };
         activeDialog = new AlertDialog.Builder(this)
@@ -704,6 +778,19 @@ public class MainActivity extends AppCompatActivity {
                         refocusWebView();
                     } else if (which == 2) {
                         showDisplayModeDialog();
+                    } else if (which == 3) {
+                        showZoomModeDialog();
+                    } else if (which == 4) {
+                        boolean nextSwap = !isSwapFaceButtons();
+                        prefs.edit().putBoolean(PREF_SWAP_FACE_BUTTONS, nextSwap).apply();
+                        if (webView != null) {
+                            webView.evaluateJavascript(buildGamepadRemapJs(nextSwap), null);
+                        }
+                        Toast.makeText(this,
+                                "Controller buttons: "
+                                        + (nextSwap ? "Swapped (✕↔○, □↔△)" : "Standard"),
+                                Toast.LENGTH_SHORT).show();
+                        refocusWebView();
                     } else {
                         updateChecker.checkNow();
                     }
@@ -713,6 +800,26 @@ public class MainActivity extends AppCompatActivity {
                         refocusWebView();
                     }
                 })
+                .show();
+    }
+
+    private void showZoomModeDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        int current = getZoomMode();
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Zoom / scale")
+                .setSingleChoiceItems(ZOOM_MODE_NAMES, current, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which != current) {
+                        prefs.edit().putInt(PREF_ZOOM_MODE, which).apply();
+                        if (webView != null) {
+                            showLoading("Applying zoom…");
+                            applyDisplayMode(webView);
+                            webView.reload();
+                        }
+                    }
+                })
+                .setOnDismissListener(dialog -> refocusWebView())
                 .show();
     }
 
@@ -904,6 +1011,10 @@ public class MainActivity extends AppCompatActivity {
             errorOverlay.setVisibility(View.GONE);
             view.setVisibility(View.VISIBLE);
             view.evaluateJavascript(FULLSCREEN_SPOOF_JS, null);
+            view.evaluateJavascript(buildGamepadRemapJs(isSwapFaceButtons()), null);
+            if (getUaMode() != MODE_MOBILE) {
+                view.evaluateJavascript(VIEWPORT_1920_JS, null);
+            }
         }
 
         @Override
