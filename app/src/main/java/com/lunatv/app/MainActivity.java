@@ -31,6 +31,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -43,6 +44,8 @@ import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
+import org.json.JSONObject;
+
 import java.util.Collections;
 import java.util.List;
 
@@ -52,8 +55,15 @@ public class MainActivity extends AppCompatActivity {
 
     static final String PREFS_NAME = "luna_tv";
     private static final String PREF_UA_MODE = "ua_mode";
-    private static final String PREF_SWAP_FACE_BUTTONS = "swap_face_buttons";
+    private static final String PREF_CONTROLLER_MODE = "controller_mode";
     private static final String PREF_ZOOM_MODE = "zoom_mode";
+
+    private static final int CONTROLLER_MODE_AUTO = 0;
+    private static final String[] CONTROLLER_MODE_NAMES = {
+            "Auto (PlayStation default)",
+            "Always Swapped (✕↔○, □↔△)",
+            "Standard (Never Swap)",
+    };
 
     // Zoom presets for Android TV panels where density scaling can make the
     // desktop Luna layout look oversized.
@@ -117,19 +127,25 @@ public class MainActivity extends AppCompatActivity {
                     + "'width=1920,initial-scale=1.0,maximum-scale=1.0,user-scalable=no');}"
                     + "})();";
 
-    // Wraps navigator.getGamepads() so face buttons can be swapped cleanly
-    // (0<->1 for Cross/Circle or A/B, 2<->3 for Square/Triangle or X/Y) when
-    // Android TV WebView scrambles Sony DualShock/DualSense mappings.
-    private static String buildGamepadRemapJs(boolean swap) {
+    // Wraps navigator.getGamepads() so PlayStation face buttons are fixed
+    // automatically (0<->1 Cross/Circle, 2<->3 Square/Triangle) in Auto mode,
+    // or force-swapped/unswapped based on the user's Controller mode setting.
+    private static String buildGamepadRemapJs(int mode) {
         return "(function(){"
-                + "window.__lunaSwapFaceButtons=" + (swap ? "true" : "false") + ";"
+                + "window.__lunaControllerMode=" + mode + ";"
                 + "if(window.__lunaGamepadPatched||!navigator.getGamepads)return;"
                 + "window.__lunaGamepadPatched=true;"
                 + "var orig=navigator.getGamepads.bind(navigator);"
+                + "var psRe=/PlayStation|DualShock|DualSense|Wireless Controller|054c/i;"
+                + "function shouldSwap(gp){"
+                + "var m=window.__lunaControllerMode;"
+                + "if(m===1)return true;"
+                + "if(m===2)return false;"
+                + "return !!(gp&&gp.id&&psRe.test(gp.id));}"
                 + "function cloneButton(b){"
                 + "return {pressed:b.pressed,touched:b.touched,value:b.value};}"
                 + "function wrapPad(gp){"
-                + "if(!gp||!window.__lunaSwapFaceButtons||!gp.buttons||gp.buttons.length<4)return gp;"
+                + "if(!gp||!gp.buttons||gp.buttons.length<4||!shouldSwap(gp))return gp;"
                 + "var btns=gp.buttons.map(cloneButton);"
                 + "var t0=btns[0];btns[0]=btns[1];btns[1]=t0;"
                 + "var t2=btns[2];btns[2]=btns[3];btns[3]=t2;"
@@ -139,7 +155,7 @@ public class MainActivity extends AppCompatActivity {
                 + "hapticActuators:gp.hapticActuators,vibrationActuator:gp.vibrationActuator,"
                 + "hand:gp.hand,pose:gp.pose};}"
                 + "navigator.getGamepads=function(){"
-                + "var list=orig();if(!window.__lunaSwapFaceButtons)return list;"
+                + "var list=orig();if(window.__lunaControllerMode===2)return list;"
                 + "var out=[];for(var i=0;i<list.length;i++){out.push(wrapPad(list[i]));}"
                 + "return out;};"
                 + "})();";
@@ -164,6 +180,7 @@ public class MainActivity extends AppCompatActivity {
     private ProfileManager profileManager;
     private UpdateChecker updateChecker;
     private AlertDialog activeDialog;
+    private PhoneKeyboardServer phoneKeyboardServer;
     private boolean multiProfileSupported;
     private boolean manageMode;
     // Set when the display mode changes: the old history was rendered under a
@@ -340,7 +357,7 @@ public class MainActivity extends AppCompatActivity {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(
                     view,
-                    buildGamepadRemapJs(isSwapFaceButtons()),
+                    buildGamepadRemapJs(getControllerMode()),
                     Collections.singleton("*"));
         }
 
@@ -359,8 +376,9 @@ public class MainActivity extends AppCompatActivity {
         return (mode >= 0 && mode < ZOOM_SCALES.length) ? mode : 0;
     }
 
-    private boolean isSwapFaceButtons() {
-        return prefs.getBoolean(PREF_SWAP_FACE_BUTTONS, false);
+    private int getControllerMode() {
+        int mode = prefs.getInt(PREF_CONTROLLER_MODE, CONTROLLER_MODE_AUTO);
+        return (mode >= 0 && mode < CONTROLLER_MODE_NAMES.length) ? mode : CONTROLLER_MODE_AUTO;
     }
 
     // Apply the saved user-agent and matching viewport/zoom. Desktop/TV modes
@@ -755,13 +773,13 @@ public class MainActivity extends AppCompatActivity {
         if (isFinishing() || isDestroyed()) return;
         ProfileManager.ProfileEntry active = profileManager.getActiveProfile();
         String askLabel = profileManager.isAskProfileOnLaunch() ? "On" : "Off";
-        String swapLabel = isSwapFaceButtons() ? "Swapped (✕↔○, □↔△)" : "Standard";
         String[] items = {
                 "Switch profile (" + active.label + ")",
+                "Type from phone (QR)",
                 "Ask for profile on launch: " + askLabel,
                 "Display mode: " + UA_MODE_NAMES[getUaMode()],
                 "Zoom / scale: " + ZOOM_MODE_NAMES[getZoomMode()],
-                "Controller buttons: " + swapLabel,
+                "Controller buttons: " + CONTROLLER_MODE_NAMES[getControllerMode()],
                 "Check for updates",
         };
         activeDialog = new AlertDialog.Builder(this)
@@ -770,27 +788,20 @@ public class MainActivity extends AppCompatActivity {
                     if (which == 0) {
                         showProfilePicker();
                     } else if (which == 1) {
+                        showPhoneKeyboardDialog();
+                    } else if (which == 2) {
                         boolean next = !profileManager.isAskProfileOnLaunch();
                         profileManager.setAskProfileOnLaunch(next);
                         Toast.makeText(this,
                                 "Ask for profile on launch: " + (next ? "On" : "Off"),
                                 Toast.LENGTH_SHORT).show();
                         refocusWebView();
-                    } else if (which == 2) {
-                        showDisplayModeDialog();
                     } else if (which == 3) {
-                        showZoomModeDialog();
+                        showDisplayModeDialog();
                     } else if (which == 4) {
-                        boolean nextSwap = !isSwapFaceButtons();
-                        prefs.edit().putBoolean(PREF_SWAP_FACE_BUTTONS, nextSwap).apply();
-                        if (webView != null) {
-                            webView.evaluateJavascript(buildGamepadRemapJs(nextSwap), null);
-                        }
-                        Toast.makeText(this,
-                                "Controller buttons: "
-                                        + (nextSwap ? "Swapped (✕↔○, □↔△)" : "Standard"),
-                                Toast.LENGTH_SHORT).show();
-                        refocusWebView();
+                        showZoomModeDialog();
+                    } else if (which == 5) {
+                        showControllerModeDialog();
                     } else {
                         updateChecker.checkNow();
                     }
@@ -801,6 +812,166 @@ public class MainActivity extends AppCompatActivity {
                     }
                 })
                 .show();
+    }
+
+    private void showControllerModeDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        int current = getControllerMode();
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Controller buttons")
+                .setSingleChoiceItems(CONTROLLER_MODE_NAMES, current, (dialog, which) -> {
+                    dialog.dismiss();
+                    prefs.edit().putInt(PREF_CONTROLLER_MODE, which).apply();
+                    if (webView != null) {
+                        webView.evaluateJavascript(buildGamepadRemapJs(which), null);
+                    }
+                    Toast.makeText(this,
+                            "Controller buttons: " + CONTROLLER_MODE_NAMES[which],
+                            Toast.LENGTH_SHORT).show();
+                })
+                .setOnDismissListener(dialog -> refocusWebView())
+                .show();
+    }
+
+    // ── Phone Keyboard QR Companion ────────────────────────────────────
+
+    private void stopPhoneKeyboardServer() {
+        if (phoneKeyboardServer != null) {
+            phoneKeyboardServer.stop();
+            phoneKeyboardServer = null;
+        }
+    }
+
+    private void showPhoneKeyboardDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        stopPhoneKeyboardServer();
+
+        PhoneKeyboardServer server = new PhoneKeyboardServer(new PhoneKeyboardServer.Callback() {
+            @Override
+            public void onText(String text, boolean submit) {
+                runOnUiThread(() -> injectPhoneText(text, submit));
+            }
+
+            @Override
+            public void onAction(String action) {
+                runOnUiThread(() -> injectPhoneAction(action));
+            }
+        });
+
+        String url;
+        Bitmap qr;
+        try {
+            url = server.start();
+            int qrSize = Math.round(220 * getResources().getDisplayMetrics().density);
+            qr = PhoneKeyboardServer.generateQrBitmap(url, qrSize);
+        } catch (Exception e) {
+            server.stop();
+            Toast.makeText(this, "Could not start phone keyboard: " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+            refocusWebView();
+            return;
+        }
+
+        phoneKeyboardServer = server;
+
+        float density = getResources().getDisplayMetrics().density;
+        int pad = Math.round(20 * density);
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setGravity(Gravity.CENTER_HORIZONTAL);
+        container.setPadding(pad, pad, pad, pad / 2);
+
+        TextView msg = new TextView(this);
+        msg.setText("Scan with your phone to type or paste into the active TV input field:");
+        msg.setTextColor(Color.parseColor("#D0D0E8"));
+        msg.setTextSize(14);
+        msg.setGravity(Gravity.CENTER);
+        msg.setPadding(0, 0, 0, Math.round(14 * density));
+        container.addView(msg);
+
+        ImageView qrView = new ImageView(this);
+        qrView.setImageBitmap(qr);
+        qrView.setBackgroundColor(Color.WHITE);
+        int qrPad = Math.round(10 * density);
+        qrView.setPadding(qrPad, qrPad, qrPad, qrPad);
+        container.addView(qrView);
+
+        TextView urlView = new TextView(this);
+        urlView.setText(url);
+        urlView.setTextColor(Color.WHITE);
+        urlView.setTextSize(15);
+        urlView.setGravity(Gravity.CENTER);
+        urlView.setPadding(0, Math.round(14 * density), 0, 0);
+        container.addView(urlView);
+
+        activeDialog = new AlertDialog.Builder(this)
+                .setTitle("Type from phone")
+                .setView(container)
+                .setPositiveButton("Close", null)
+                .setOnDismissListener(dialog -> {
+                    stopPhoneKeyboardServer();
+                    refocusWebView();
+                })
+                .show();
+    }
+
+    private void injectPhoneText(String text, boolean submit) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        String quoted = JSONObject.quote(text);
+        String js = "(function(){"
+                + "var el=document.activeElement;"
+                + "if(!el||!/^(INPUT|TEXTAREA)$/i.test(el.tagName)){"
+                + "el=document.querySelector('input:not([type=hidden]):not([disabled]),textarea:not([disabled])');"
+                + "if(el)el.focus();}"
+                + "if(!el)return;"
+                + "var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+                + "var setter=Object.getOwnPropertyDescriptor(proto,'value');"
+                + "if(setter&&setter.set){setter.set.call(el," + quoted + ");}else{el.value=" + quoted + ";}"
+                + "el.dispatchEvent(new Event('input',{bubbles:true}));"
+                + "el.dispatchEvent(new Event('change',{bubbles:true}));"
+                + (submit
+                ? "var opts={key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true};"
+                + "el.dispatchEvent(new KeyboardEvent('keydown',opts));"
+                + "el.dispatchEvent(new KeyboardEvent('keyup',opts));"
+                + "if(el.form){if(el.form.requestSubmit){el.form.requestSubmit();}else{el.form.submit();}}"
+                : "")
+                + "})();";
+        webView.evaluateJavascript(js, null);
+    }
+
+    private void injectPhoneAction(String action) {
+        if (webView == null || isFinishing() || isDestroyed()) return;
+        String js;
+        if ("clear".equals(action)) {
+            js = "(function(){var el=document.activeElement;"
+                    + "if(!el||!/^(INPUT|TEXTAREA)$/i.test(el.tagName))return;"
+                    + "var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+                    + "var setter=Object.getOwnPropertyDescriptor(proto,'value');"
+                    + "if(setter&&setter.set){setter.set.call(el,'');}else{el.value='';}"
+                    + "el.dispatchEvent(new Event('input',{bubbles:true}));"
+                    + "el.dispatchEvent(new Event('change',{bubbles:true}));})();";
+        } else if ("backspace".equals(action)) {
+            js = "(function(){var el=document.activeElement;"
+                    + "if(!el||!/^(INPUT|TEXTAREA)$/i.test(el.tagName)||!el.value)return;"
+                    + "var nv=el.value.slice(0,-1);"
+                    + "var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+                    + "var setter=Object.getOwnPropertyDescriptor(proto,'value');"
+                    + "if(setter&&setter.set){setter.set.call(el,nv);}else{el.value=nv;}"
+                    + "el.dispatchEvent(new Event('input',{bubbles:true}));"
+                    + "el.dispatchEvent(new Event('change',{bubbles:true}));})();";
+        } else if ("next".equals(action)) {
+            js = "(function(){"
+                    + "var list=Array.prototype.slice.call(document.querySelectorAll("
+                    + "'input:not([type=hidden]):not([disabled]),textarea:not([disabled]),button:not([disabled])'));"
+                    + "list=list.filter(function(x){return x.offsetParent!==null;});"
+                    + "if(!list.length)return;"
+                    + "var i=list.indexOf(document.activeElement);"
+                    + "var next=list[(i+1)%list.length];"
+                    + "next.focus();})();";
+        } else {
+            return;
+        }
+        webView.evaluateJavascript(js, null);
     }
 
     private void showZoomModeDialog() {
@@ -978,6 +1149,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopPhoneKeyboardServer();
         if (activeDialog != null && activeDialog.isShowing()) {
             activeDialog.dismiss();
         }
@@ -1011,7 +1183,7 @@ public class MainActivity extends AppCompatActivity {
             errorOverlay.setVisibility(View.GONE);
             view.setVisibility(View.VISIBLE);
             view.evaluateJavascript(FULLSCREEN_SPOOF_JS, null);
-            view.evaluateJavascript(buildGamepadRemapJs(isSwapFaceButtons()), null);
+            view.evaluateJavascript(buildGamepadRemapJs(getControllerMode()), null);
             if (getUaMode() != MODE_MOBILE) {
                 view.evaluateJavascript(VIEWPORT_1920_JS, null);
             }
